@@ -1,0 +1,22 @@
+# config/rosters/noah-hedge-check.yaml — ad-hoc validation (2026-10-21) for the new GMX hedge
+# (hedge.ts) and the globalThis state-survival fix, both added to noah/agent.ts in the same change.
+# `noah-prehedge` is a verbatim snapshot of HEAD's agent.ts/liquity.ts/quote.ts (what is currently
+# submitted on ASCON), so the delta against `noah` isolates this change's own effect. Both frozen
+# (no in-run LLM revision), so the comparison isn't revision noise either. Not a long-term
+# reference roster; delete once the question is answered.
+#
+# Run: npm run backtest -- --regime calm --seed 101 --agents config/rosters/noah-hedge-check.yaml --agent-sandbox process
+#      npm run backtest -- --regime crash --seed 101 --agents config/rosters/noah-hedge-check.yaml --agent-sandbox process
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true
+    description: does nothing (baseline)
+  - id: noah
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+    description: noah with the new GMX hedge (hedge.ts) and globalThis state, frozen
+  - id: noah-prehedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+    description: verbatim snapshot of what is currently submitted on ASCON (no hedge), frozen

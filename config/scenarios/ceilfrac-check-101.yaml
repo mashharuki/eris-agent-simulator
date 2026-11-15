@@ -1,0 +1,22 @@
+# config/scenarios/ceilfrac-check-101.yaml — ad-hoc, reduced scenario matrix (2026-10-20) for the
+# NOAH_CEIL_FRACTION 0.5 vs 0.85 re-check: all 12 official regimes, single seed 101 (not the full
+# 5-seed public set, which measures at ~8-12h wall on a cloud box; see config/scenarios/public.yaml's
+# own header). Not a long-term reference; delete once the question is answered.
+#
+# Run: npm run backtest -- --scenarios config/scenarios/ceilfrac-check-101.yaml --agents config/rosters/noah-ceilfrac-check.yaml --agent-sandbox process
+
+regimes:
+  - calm
+  - cex-drift
+  - informed-flow
+  - whale
+  - lending-incident
+  - crash
+  - depeg
+  - vuln
+  - spike
+  - depeg-persist
+  - cdp-incident
+  - launch
+
+seeds: [101]

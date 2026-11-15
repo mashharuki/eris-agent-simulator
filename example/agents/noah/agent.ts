@@ -26,7 +26,7 @@
  * that the scoring boundary would otherwise mark (measured: +-$1k of noise between frozen identical
  * twins in calm, traced to inventory that never made it back).
  *
- * Every branch logs a reason and signals (issue #101). Out of scope here: GMX, Aave, LST and the
+ * Every branch logs a reason and signals (issue #101). Out of scope here: Aave, LST and the
  * regime 7/11 pools -- quote.ts only reads uniswap/balancer/curve markets. Liquity (eUSD) is a
  * second, independent candidate source (liquity.ts, ported from example/agents/redemption-arb):
  * finishing a redemption already in flight (redeem/sell/wrap/unwind) always takes priority over a
@@ -38,6 +38,16 @@
  * back to cash before the scoring boundary pays a markdown for nothing -- finishing one already in
  * flight is unaffected, only a fresh one is held back.
  *
+ * GMX is a third, independent source, but a risk-reducer rather than a new opportunity (hedge.ts,
+ * ported from example/agents/basis-arb's hedge leg): every block, before the AMM candidates below
+ * are even built, flatten dev_WETH (inventory minus the basket, WETH only) against a GMX perp. The
+ * perp marks at fair and the scorer values it at fair, so a hedged open position nets to ~0 delta
+ * in the score as soon as the hedge lands, instead of carrying naked exposure until a restore trade
+ * -- or the close-out window's forced, loss-eating convergence -- brings it back. Not GMX funding:
+ * the deployed factor accrues on the order of 0.1bps of notional over a whole epoch, three orders
+ * of magnitude under the 30bps an AMM leg pays (obs.protocols.gmx.fundingPerHourBps's own doc
+ * comment), so decideHedge never sizes or times anything off it.
+ *
  * JP: fair 基準・実サイズ見積もりの裁定。評価は fair 建てなので「実サイズの約定価格が fair を
  * 上回る（下回る）」分はその場で P に確定する。初期バスケットが中立なので、バスケットから離れる取引は
  * 高い閾値（OPEN）、戻す取引は低い閾値（RESTORE）。calm では何もせず、crash/spike では古い価格の
@@ -48,10 +58,14 @@
  * もう一つの候補源（liquity.ts）: 前回までの償還の後始末（redeem/sell/wrap/unwind）は常に最優先、
  * 新規のeUSD購入はAMM候補とprofitUsdcで比較して良い方だけを採る。ただし新規購入はAMM側と同じ終盤窓で
  * 止める（eUSD/DAIは一括売却額で評価されるため、現金化し切れない買いは評価額を損するだけ）。
+ * GMX(hedge.ts)はさらに独立した3つ目の経路だが、新しい機会ではなくリスク削減策: 毎ブロック、AMM候補を
+ * 探す前に dev_WETH を GMX の perp でフラットにする。perp は fair で評価されるため、ヘッジが着弾した
+ * 時点でスコア上のデルタはほぼ0になる（fundingは3桁小さいため狙わない）。
  */
 import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
 import { TOKENS } from "@eris/sdk/constants.js";
 import { marketViews, type AgentVenue, type MarketView } from "../lib/markets.js";
+import { decideHedge, type HedgeDecision } from "./hedge.js";
 import { decideLiquity, LIQUITY_PARAMS, type LiquityDecision } from "./liquity.js";
 import { quoteOut, type Side, type Venue } from "./quote.js";
 
@@ -94,27 +108,51 @@ for (const [k, v] of Object.entries(PARAMS)) {
   }
 }
 
-// ---- epoch-local state (one process per epoch; a worker reload after a timeout resets it) ----
-// The starting basket, pinned on first sight of each base. A re-pin after a reload can only make
-// the agent treat its current inventory as neutral, which is the conservative failure.
-const baselineByBase = new Map<string, bigint>();
-let gasSpentWei = 0n;
+// ---- epoch-local state, kept on globalThis, not a module-level variable ----
+//
+// improve mode replaces this module's file whenever the LLM writes a change (ADR 0018):
+// strategyRunner.ts's `setSource`/`start` discard the old worker and spawn a new one importing the
+// new file, which re-runs every module-level initializer from scratch. A module-level Map/let would
+// silently re-pin "the basket" to whatever inventory the agent happened to be holding at that
+// moment -- the conservative-looking failure that is actually the dangerous one, because dev_<base>
+// would read 0 right after the reload even with real inventory far from the true starting basket,
+// and the close-out window would then force convergence toward the wrong target. (Ported from
+// basis-arb's own header, which documents the same bug for the same reason: that strategy's hedge
+// state was module-level until this was measured.) globalThis survives the reload; only a true
+// process restart (a fresh epoch, or the back-off path after repeated worker failures) resets it.
+const STATE_KEY = "__erisNoahState";
 
-// Liquity side's own baselines. redemption-arb can fix these once at the start of the run, because
-// it never touches WETH/ETH any other way. noah cannot: its own AMM side buys and sells WETH on
-// every open/restore trade, so a baseline fixed once would make ordinary AMM inventory look like
-// redemption proceeds forever after -- exactly what happened on the first local test (the Liquity
-// branch's `unwind` fired every block from early on, each time undoing whatever the AMM side had
-// just bought). The fix: track the live balance by default (so an AMM-driven move is never "above
-// baseline"), and only freeze it for the one block where a redemption is in flight, so that block's
-// increase -- and only that one -- reads as proceeds.
-let liquityBaselineEthWei: bigint | null = null;
-let liquityBaselineWethWei: bigint | null = null;
-let awaitingRedeemProceeds = false;
+type NoahState = {
+  baselineByBase: Record<string, string>;
+  gasSpentWei: string;
+  // Liquity side's own baselines. redemption-arb can fix these once at the start of the run, because
+  // it never touches WETH/ETH any other way. noah cannot: its own AMM side buys and sells WETH on
+  // every open/restore trade, so a baseline fixed once would make ordinary AMM inventory look like
+  // redemption proceeds forever after -- exactly what happened on the first local test (the Liquity
+  // branch's `unwind` fired every block from early on, each time undoing whatever the AMM side had
+  // just bought). The fix: track the live balance by default (so an AMM-driven move is never "above
+  // baseline"), and only freeze it for the one block where a redemption is in flight, so that block's
+  // increase -- and only that one -- reads as proceeds.
+  liquityBaselineEthWei: string | null;
+  liquityBaselineWethWei: string | null;
+  awaitingRedeemProceeds: boolean;
+};
+
+function state(): NoahState {
+  const g = globalThis as unknown as Record<string, NoahState | undefined>;
+  return (g[STATE_KEY] ??= {
+    baselineByBase: {},
+    gasSpentWei: "0",
+    liquityBaselineEthWei: null,
+    liquityBaselineWethWei: null,
+    awaitingRedeemProceeds: false,
+  });
+}
 
 function baselineOf(base: string, balance: bigint): bigint {
-  if (!baselineByBase.has(base)) baselineByBase.set(base, balance);
-  return baselineByBase.get(base) ?? balance;
+  const s = state();
+  if (!(base in s.baselineByBase)) s.baselineByBase[base] = balance.toString();
+  return BigInt(s.baselineByBase[base]);
 }
 
 const toFloat = (raw: bigint, decimals: number): number => Number(raw) / 10 ** decimals;
@@ -274,7 +312,7 @@ function bidFor(obs: AgentObservation, profitUsdc: number, legs: number): bigint
   if (bid < minBid) bid = minBid;
   if (bid > maxBid) bid = maxBid;
   const budgetWei = BigInt(Math.floor(PARAMS.gasBudgetEth * 1e9)) * ONE_GWEI;
-  if (gasSpentWei + bid * gasUnits > budgetWei) bid = minBid;
+  if (BigInt(state().gasSpentWei) + bid * gasUnits > budgetWei) bid = minBid;
   return bid;
 }
 
@@ -373,21 +411,23 @@ export async function decide(
   let liquityBuy: LiquityBuy | null = null;
   const liquity = obs.protocols.liquity;
   if (liquity) {
+    const s = state();
     const ethWei = BigInt(obs.balances.ethWei || "0");
     const liqWethWei = BigInt(obs.balances.wethWei || "0");
     // Track the live balance unless a redemption is in flight (see the comment on the state
     // above) -- otherwise re-baseline every call, so only that one block's increase can ever look
     // like proceeds.
-    if (!awaitingRedeemProceeds || liquityBaselineEthWei === null) liquityBaselineEthWei = ethWei;
-    if (!awaitingRedeemProceeds || liquityBaselineWethWei === null)
-      liquityBaselineWethWei = liqWethWei;
+    if (!s.awaitingRedeemProceeds || s.liquityBaselineEthWei === null)
+      s.liquityBaselineEthWei = ethWei.toString();
+    if (!s.awaitingRedeemProceeds || s.liquityBaselineWethWei === null)
+      s.liquityBaselineWethWei = liqWethWei.toString();
     const ld = decideLiquity({
       liquity,
       usdcUnits: usdcBal,
       wethWei: liqWethWei,
       ethWei,
-      ethBaselineWei: liquityBaselineEthWei,
-      wethBaselineWei: liquityBaselineWethWei,
+      ethBaselineWei: BigInt(s.liquityBaselineEthWei),
+      wethBaselineWei: BigInt(s.liquityBaselineWethWei),
       canSellEth: obs.enabledProtocols.includes("uniswap"),
       closingOut: isClosingOut,
     });
@@ -397,11 +437,32 @@ export async function decide(
       liquityBuy = ld;
     } else if (ld.kind !== "hold") {
       // unwind/wrap close out what redeem opened -- resume tracking the live balance from here.
-      awaitingRedeemProceeds = ld.kind === "redeem";
+      s.awaitingRedeemProceeds = ld.kind === "redeem";
       const action = liquityAction(ld, fee) ?? { type: "noop", reason: `liquity ${ld.kind}` };
       ctx.log({ round, action, signals, reason: `liquity ${ld.kind}` });
       return action;
     }
+  }
+
+  // GMX hedge: flatten the WETH delta noah's own AMM trades have created before looking for a new
+  // opportunity (same "finish existing risk before taking on more" ordering as the Liquity branch
+  // above -- see hedge.ts's header for why). Computed from fairPriceUsdcPerWeth/balances.wethWei
+  // directly rather than from the AMM candidate loop below, which has not run yet.
+  const wethBalHedge = BigInt(obs.balances.wethWei || "0");
+  const devWethUsd =
+    (toFloat(wethBalHedge, 18) - toFloat(baselineOf("WETH", wethBalHedge), 18)) *
+    obs.fairPriceUsdcPerWeth;
+  const hedge: HedgeDecision = decideHedge({ obs, devWethUsd, usdcUnits: usdcBal, fee });
+  if (hedge.kind === "adjust") {
+    signals.devWethUsd = devWethUsd;
+    signals.hedgeDeltaUsd = hedge.deltaUsd;
+    ctx.log({
+      round,
+      action: hedge.action,
+      signals,
+      reason: `gmx hedge ${hedge.deltaUsd >= 0 ? "+" : ""}${hedge.deltaUsd.toFixed(0)} USD (dev_WETH ${devWethUsd.toFixed(0)} USD)`,
+    });
+    return hedge.action;
   }
 
   const views = marketViews(obs);
@@ -446,7 +507,11 @@ export async function decide(
   const profitUsdc = legs.reduce((s, c) => s + c.profitUsdc, 0);
   const bid = bidFor(obs, profitUsdc, legs.length);
   if (bid === null) return noop(`edge +${profitUsdc.toFixed(2)} USDC too thin for the floor bid`);
-  gasSpentWei += bid * GAS_PER_LEG * BigInt(legs.length);
+  const gasState = state();
+  gasState.gasSpentWei = (
+    BigInt(gasState.gasSpentWei) +
+    bid * GAS_PER_LEG * BigInt(legs.length)
+  ).toString();
 
   signals.legs = legs.length;
   signals.profitUsdc = profitUsdc;
