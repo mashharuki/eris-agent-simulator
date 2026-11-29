@@ -1,0 +1,20 @@
+# config/rosters/noah-ceilfrac-check.yaml — ad-hoc A/B (2026-10-20) for NOAH_CEIL_FRACTION: default
+# (0.5) vs raised (0.85, prompt.md's own symptom table's prescribed fix for losing bid races).
+# Both frozen (no in-run LLM revision) so the comparison isolates the one parameter.
+# Not a long-term reference roster; delete once the question is answered.
+#
+# Run: npm run backtest -- --scenarios config/scenarios/ceilfrac-check-101.yaml --agents config/rosters/noah-ceilfrac-check.yaml --agent-sandbox process
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true
+    description: does nothing (baseline)
+  - id: noah
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+    description: current noah, ceilFraction at its 0.5 default
+  - id: noah-tuned
+    dir: noah
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", NOAH_CEIL_FRACTION: "0.85" }
+    description: same code, priority-fee ceiling raised to 0.85
