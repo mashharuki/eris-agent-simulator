@@ -105,6 +105,14 @@ day-one change.
   hedge's pending-order tracking would both read as freshly reset right after the rewrite that is
   supposed to be improving things.
 
+- **The context's per-trade "settled" value and "the trades themselves made" are not fill
+  quality.** Each is a whole-portfolio mark from before the trade to 3 blocks after it lands, the
+  windows of consecutive trades overlap, and the perp's move stays inside it. Measured 2026-11-15
+  (crash#101): the context said the trades made −22,476 USDC while the same run's 70 AMM fills,
+  priced from receipts against fair at their own block, came to **+4,700 USDC** (worst single fill
+  −13 USD). A large negative there in a fast market is not evidence of a `quoteOut` bug or of fills
+  worse than quoted — do not recommend a fix on that number alone.
+
 ## What you are shown
 
 - **`transactions since the last revision`** — sent = succeeded + reverted + never mined, inclusion
@@ -119,6 +127,9 @@ day-one change.
 - **`latest observation`** — the current block in full.
 
 ## Symptom → evidence → change
+
+The "change" column is what the maintainer should apply between epochs. You cannot apply it
+in-run (see Constraints) — record it in `memory` as a `RECOMMEND (not applied):` line instead.
 
 | symptom | evidence | change |
 |---|---|---|
@@ -149,9 +160,18 @@ day-one change.
   through `ctx.publicClient` using addresses from the SDK), `decideLiquity`/`LIQUITY_PARAMS`
   (./liquity, which reads only `obs.protocols.liquity` — no chain reads), and
   `decideHedge`/`HEDGE_PARAMS` (./hedge, which also reads only `obs` — no chain reads). A rewrite
-  has no imports, so it would have to carry its own copies including contract addresses. **That is
-  a large, risky rewrite — prefer `executorTs: null`, and when a change is justified keep it to the
-  `PARAMS` / `LIQUITY_PARAMS` / `HEDGE_PARAMS` values.**
+  has no imports, so it would have to carry its own copies including contract addresses (which
+  differ between environments and are not in `obs`). **A rewrite cannot fit in your reply**: the
+  revision call caps output at 2,048 tokens and a self-contained copy of this strategy is several
+  times that, so it would be cut off and rejected. **Always return `executorTs: null`.**
+- Because of that, **nothing you conclude is applied in-run** — not even a single `PARAMS` value.
+  When the evidence justifies a change (the "change" column of the table above), write it into
+  `memory` as a recommendation for the maintainer, prefixed `RECOMMEND (not applied):`, with the
+  evidence. **Never write that a value was raised, lowered, changed or reverted** — the strategy
+  version in your context stays 0 and every `PARAMS` value is exactly what the source above shows.
+  Measured 2026-11-15: a memory reading "Raised openEdgeBps 40→65" (never applied) led the next
+  revision to "revert" a change that did not exist and credit the market's own swing to that
+  phantom revert.
 - Keep: the at-size quote, the open/restore split, the edge-scaled deviation room
   (`devFracForEdge`), the close-out window (on both the AMM side and fresh Liquity buys) including
   its negative restore floor (`closeOutRestoreEdgeBps` / `closeOutMinProfitUsdc`), the gas budget,
@@ -176,4 +196,6 @@ day-one change.
 ## Undoing a change
 
 Nothing reverts automatically. If a rewrite made things worse, return
-`{"notes": "...", "revertTo": <version>}`.
+`{"notes": "...", "revertTo": <version>}`. Since no rewrite is installed (see Constraints), the
+strategy history only ever holds version 0 and there is nothing to revert to — do not use
+`revertTo`.
