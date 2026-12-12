@@ -1,0 +1,21 @@
+# config/scenarios/hedge-check-101-remaining.yaml — ad-hoc scenario matrix (2026-10-21) for the
+# noah GMX hedge validation (hedge.ts + globalThis state fix), covering the 10 official regimes not
+# already run individually (calm#101, crash#101 already measured via
+# config/rosters/noah-hedge-check.yaml's own two single-regime commands). Single seed 101, not the
+# full 5-seed public set. Not a long-term reference; delete once the question is answered.
+#
+# Run: npm run backtest -- --scenarios config/scenarios/hedge-check-101-remaining.yaml --agents config/rosters/noah-hedge-check.yaml --agent-sandbox process
+
+regimes:
+  - cex-drift
+  - informed-flow
+  - whale
+  - lending-incident
+  - depeg
+  - vuln
+  - spike
+  - depeg-persist
+  - cdp-incident
+  - launch
+
+seeds: [101]

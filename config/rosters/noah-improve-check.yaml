@@ -1,0 +1,21 @@
+# config/rosters/noah-improve-check.yaml — ad-hoc validation (2026-11-15): does noah's in-run
+# self-revision loop do anything at all? Every noah roster so far set ERIS_AGENT_FROZEN=1, so the
+# loop had never run locally. `noah` here is unfrozen with the raw LLM exchange logged
+# (agents/noah.llm.jsonl); `noah-frozen` is the same directory frozen, as the control.
+# Not a long-term reference roster; delete once the question is answered.
+#
+# Run: npm run backtest -- --regime crash --seed 101 --agents config/rosters/noah-improve-check.yaml --agent-sandbox process
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true
+    description: does nothing (baseline)
+  - id: noah
+    wallet: AUTO
+    env: { ERIS_IMPROVE_LOG_CALLS: "1" }
+    description: noah with the improvement loop on, raw LLM exchange logged
+  - id: noah-frozen
+    dir: noah
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+    description: the same strategy frozen (control)
