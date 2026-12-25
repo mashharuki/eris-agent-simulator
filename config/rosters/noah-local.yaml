@@ -1,0 +1,13 @@
+# config/rosters/noah-local.yaml — local run of noah with the improvement loop off, against a
+# do-nothing baseline. No LLM key or docker needed.
+#
+# Run: npm run backtest -- --regime crash --seed 101 --agents config/rosters/noah-local.yaml --agent-sandbox process
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true
+    description: does nothing (baseline)
+  - id: noah
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+    description: noah, improvement loop off
